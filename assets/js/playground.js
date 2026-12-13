@@ -31,7 +31,8 @@ export const renderPlayground = (view, initialCmd) => {
   const doneSaved = new Set(store.get('kl-pg-done', []));
   const chList = h('div', { class: 'challenges' });
   const chCount = h('small');
-  const stateView = createStateView();
+  let pick = () => {};
+  const stateView = createStateView({ onPick: (...a) => pick(...a) });
 
   const renderChallenges = (S) => {
     let n = 0;
@@ -43,7 +44,7 @@ export const renderPlayground = (view, initialCmd) => {
     }));
     chCount.textContent = `${n} / ${CHALLENGES.length}`;
   };
-  const onChange = (engine) => { const S = engine.state(); stateView.render(S); renderChallenges(S); };
+  const onChange = (engine) => { const S = engine.state(); stateView.render(S, engine.drain()); renderChallenges(S); };
   const term = createTerminal({ height: 560, historyKey: 'kl-pg-history', placeholder: 'type a command, e.g. kubectl apply -f deployment.yaml', welcome: WELCOME, onChange });
 
   view.append(h('div', { class: 'lesson', style: { maxWidth: '1300px' } },
@@ -55,6 +56,8 @@ export const renderPlayground = (view, initialCmd) => {
       h('div', {}, term.el, h('div', { class: 'quick-cmds' }, QUICK.map((c) => h('button', { class: 'btn btn-sm mono', onclick: () => { term.input.value = c; term.focus(); } }, c)))),
       h('div', {}, stateView.el, h('div', { class: 'pg-panel', style: { marginTop: '12px' } }, h('h4', {}, '🎯 Challenges', chCount), chList)))));
 
+  pick = (kind, name, ns) => { term.input.value = kind === 'node' ? `kubectl describe node ${name}` : `kubectl describe ${kind} ${name}${ns && ns !== term.engine.state().namespace ? ` -n ${ns}` : ''}`; term.focus(); };
+  term.engine.drain();
   onChange(term.engine);
   if (initialCmd) {
     term.writer.html('<span class="dim"># command sent from a lesson:</span>');

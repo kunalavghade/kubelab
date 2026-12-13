@@ -12,6 +12,10 @@ import { renderCommandIndex, renderCommandPage } from './commands.js';
 import { REFERENCE, refById, entryFor, shortCmd } from './reference.js';
 import { lessonCommands, homeLesson, linkCommands } from './sync.js';
 import { GLOSSARY_INDEX, termsInLesson } from './glossary.js';
+import { LIVE_LABS, MANIFEST_LABS } from './lessons/labs.js';
+import { createLiveLab } from './viz/livelab.js';
+import { createManifestLab } from './viz/manifestlab.js';
+import { createHeroDemo } from './viz/herodemo.js';
 
 const view = document.getElementById('view');
 const sidebar = document.getElementById('sidebar');
@@ -66,17 +70,15 @@ const setTopNav = (key) => document.querySelectorAll('[data-nav]').forEach((a) =
 const renderHome = () => {
   const next = LESSONS.find((l) => !done.has(l.id)) || LESSONS[0];
   view.append(
-    h('section', { class: 'hero' },
+    h('section', { class: 'hero' }, h('div', { class: 'hero-text' },
       h('span', { class: 'badge' }, '☸ Free · interactive · zero to advanced'),
       h('h1', { html: 'Learn Kubernetes by <em>seeing</em> it work.' }),
       h('p', {}, 'Every concept is an animation you can play with: pods get scheduled, controllers heal, traffic flows. Every kubectl command is broken down flag by flag, every manifest line by line. Then practise on a live simulated cluster.'),
       h('div', { class: 'hero-actions' },
         h('a', { class: 'btn btn-primary', href: `#/lesson/${next.id}` }, done.size ? `Continue: ${next.title} →` : 'Start learning →'),
         h('a', { class: 'btn', href: '#/commands' }, '📚 Command reference'),
-        h('a', { class: 'btn', href: '#/playground' }, '▶ Open playground')),
-      h('div', { class: 'hero-ship', 'aria-hidden': 'true' },
-        h('div', { class: 'boxes' }, Array.from({ length: 10 }, (_, i) => h('i', { class: i % 3 === 0 ? 'b' : '', style: { animationDelay: `${0.2 + i * 0.12}s` } }))),
-        h('div', { class: 'hull' }), h('div', { class: 'waves' }))),
+        h('a', { class: 'btn', href: '#/playground' }, '▶ Open playground'))),
+      createHeroDemo()),
     h('div', { class: 'features' },
       [['🎬 Animations', 'Click buttons — or type the real kubectl command — and watch pods, nodes, Services and controllers react.'],
         ['🔍 Explained commands', 'Hover any part of a command to see exactly what it does.'],
@@ -176,6 +178,16 @@ const renderGlossary = (focus) => {
   if (focus) queueMicrotask(() => document.getElementById(`term-${focus}`)?.scrollIntoView({ block: 'center' }));
 };
 
+// The lesson's blocks, with its live lab (if any) right after the first animation.
+const lessonBlocks = (l) => {
+  const nodes = l.blocks.map(([type, data]) => (BLOCKS[type] ? BLOCKS[type](data) : null));
+  const extras = [LIVE_LABS[l.id] && createLiveLab(LIVE_LABS[l.id]), MANIFEST_LABS[l.id] && createManifestLab(MANIFEST_LABS[l.id])].filter(Boolean);
+  if (!extras.length) return nodes;
+  const at = l.blocks.findIndex(([type]) => type === 'anim');
+  nodes.splice(at >= 0 ? at + 1 : nodes.length, 0, ...extras);
+  return nodes;
+};
+
 const renderLesson = (id) => {
   const idx = LESSONS.findIndex((l) => l.id === id);
   if (idx < 0) return renderNotFound();
@@ -198,7 +210,7 @@ const renderLesson = (id) => {
         h('div', { class: 'learn-box' }, h('h4', {}, 'You will learn'), h('ul', {}, l.learn.map((t) => h('li', {}, t)))),
         lessonCommandBox(l.id)),
       keyTermsBox(l)),
-    l.blocks.map(([type, data]) => (BLOCKS[type] ? BLOCKS[type](data) : null)),
+    lessonBlocks(l),
     quizBlock(l.quiz, () => { if (!done.has(l.id)) { markDone(l.id); syncComplete(); } }),
     h('div', { class: 'complete-row' }, h('span', {}, 'Answer every quiz question correctly to complete the lesson automatically — or mark it yourself.'), completeBtn),
     h('nav', { class: 'lesson-foot' },

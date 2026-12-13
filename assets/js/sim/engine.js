@@ -32,7 +32,7 @@ const KUBECTL_HELP = [
 const SIM_HELP = ['Simulator helpers (not real commands):', '  sim node down node-2     power a node off (its pods are evicted after ~20s)', '  sim node up node-2       power it back on', '  sim tick [n]             let n×10 seconds pass', '  sim load <service>       start a busybox load generator against a Service (for HPA)', '  sim reset                start again with a fresh cluster'];
 
 export const createEngine = (writer) => {
-  let C, E, files, cwd, shell, env, kubectl, helm, used;
+  let C, E, files, cwd, shell, env, kubectl, helm, used, events;
   const out = (text, cls = '') => writer?.print(text, cls);
 
   // ---------- files in ~/k8s ----------
@@ -61,6 +61,8 @@ export const createEngine = (writer) => {
     C = createCluster();
     C.boot();
     C.clock.advance(3 * 24 * 3600); // the cluster has been running for a few days
+    events = [];
+    watchChanges();
     files = new Map(Object.entries(PROJECT_FILES));
     files.set('.env', 'APP_MODE=production\nAPP_COLOR=blue\n');
     cwd = '';
@@ -83,6 +85,36 @@ export const createEngine = (writer) => {
     C.authorize = (who, verb, resource, ns, name) => authorize(C, who, verb, resource, ns, name);
     kubectl = { ...coreCommands(E), ...opsCommands(E) };
     helm = createHelm(E);
+  };
+
+  // ---------- change stream for the cluster map ----------
+  // Pods are updated on every kubelet heartbeat, so only real changes (bind, status) are kept.
+  const WATCHED = new Set(['Pod', 'Deployment', 'ReplicaSet', 'StatefulSet', 'DaemonSet', 'Job', 'Service', 'Ingress', 'ConfigMap', 'Secret', 'PersistentVolumeClaim', 'Node', 'HorizontalPodAutoscaler', 'NetworkPolicy', 'Namespace']);
+  const MAX_EVENTS = 400;
+  const watchChanges = () => {
+    const keyOf = (obj) => `${obj.kind}/${obj.metadata.namespace || ''}/${obj.metadata.name}`;
+    const sigOf = (obj) => (obj.kind === 'Pod' ? `${obj.spec.nodeName || ''}|${podStatus(obj)}|${C.isPodReady(obj)}`
+      : obj.kind === 'Node' ? `${C.isNodeReady(obj)}|${!!obj.spec.unschedulable}`
+        : `${obj.metadata.generation ?? ''}|${obj.spec?.replicas ?? ''}`);
+    const last = new Map(C.store.all().filter((o) => WATCHED.has(o.kind)).map((o) => [keyOf(o), sigOf(o)]));
+    C.store.watch((type, obj) => {
+      if (!WATCHED.has(obj.kind)) return;
+      const key = keyOf(obj);
+      const sig = sigOf(obj);
+      if (type === 'MODIFIED' && last.get(key) === sig) return;
+      const prev = last.get(key);
+      if (type === 'DELETED') last.delete(key); else last.set(key, sig);
+      events.push({ type, kind: obj.kind, ns: obj.metadata.namespace || null, name: obj.metadata.name, actor: C.actor || 'user', node: obj.spec?.nodeName || null, status: obj.kind === 'Pod' ? podStatus(obj) : null, bound: obj.kind === 'Pod' && !!obj.spec.nodeName && !(prev || '').split('|')[0] });
+      if (events.length > MAX_EVENTS) events.shift();
+    });
+  };
+
+  /** Changes and requests since the last call, for animating the cluster map. */
+  const drain = () => {
+    const out = { events, traffic: C.traffic || [] };
+    events = [];
+    C.traffic = [];
+    return out;
   };
 
   // kubectl run -it: wait for the pod, then show its output or open a shell inside it.
@@ -439,6 +471,8 @@ const lineClass = (l) => (/^#/.test(l) ? 'dim' : PROGRESS_LINE.test(l) ? '' : 'b
       name: p.metadata.name, ns: p.metadata.namespace, node: p.spec.nodeName || null, status: podStatus(p), ready: C.isPodReady(p),
       owner: p.metadata.ownerReferences?.[0]?.kind || null, app: p.metadata.labels?.app || p.metadata.labels?.['app.kubernetes.io/name'] || p.metadata.labels?.['k8s-app'] || null,
       system: ['kube-system', 'ingress-nginx', 'local-path-storage'].includes(p.metadata.namespace), restarts: (p.status.containerStatuses || []).reduce((s, c) => s + c.restartCount, 0),
+      ip: p.status.podIP || null, ownerName: p.metadata.ownerReferences?.[0]?.name || null, image: p.spec.containers[0]?.image || '',
+      labels: p.metadata.labels || {}, terminating: !!p.metadata.deletionTimestamp,
     });
     const list = (kind, scope = ns) => C.store.list(C.def(kind), scope);
     return {
@@ -458,9 +492,15 @@ const lineClass = (l) => (/^#/.test(l) ? 'dim' : PROGRESS_LINE.test(l) ? '' : 'b
       cronjobs: list('cronjob', null).map((c) => ({ name: c.metadata.name, ns: c.metadata.namespace })),
       services: list('service', null).filter((s) => !['kubernetes'].includes(s.metadata.name)).map((s) => {
         const ep = C.store.get(C.def('endpoints'), s.metadata.namespace, s.metadata.name);
-        return { name: s.metadata.name, ns: s.metadata.namespace, type: s.spec.type, clusterIP: s.spec.clusterIP, external: s.status.loadBalancer?.ingress?.[0]?.ip || null, nodePort: s.spec.ports?.[0]?.nodePort || null, endpoints: (ep?.subsets || []).reduce((n, x) => n + (x.addresses || []).length, 0), system: ['kube-system', 'ingress-nginx'].includes(s.metadata.namespace) };
+        const addrs = (ep?.subsets || []).flatMap((x) => [...(x.addresses || []).map((a) => ({ a, ready: true })), ...(x.notReadyAddresses || []).map((a) => ({ a, ready: false }))]);
+        return {
+          name: s.metadata.name, ns: s.metadata.namespace, type: s.spec.type, clusterIP: s.spec.clusterIP, external: s.status.loadBalancer?.ingress?.[0]?.ip || null, nodePort: s.spec.ports?.[0]?.nodePort || null,
+          endpoints: addrs.filter((x) => x.ready).length, system: ['kube-system', 'ingress-nginx'].includes(s.metadata.namespace),
+          port: s.spec.ports?.[0]?.port ?? null, targetPort: s.spec.ports?.[0]?.targetPort ?? null, selector: s.spec.selector || null,
+          endpointPods: addrs.filter((x) => x.a.targetRef).map((x) => ({ key: `${s.metadata.namespace}/${x.a.targetRef.name}`, ready: x.ready })),
+        };
       }),
-      ingresses: list('ingress', null).map((i) => ({ name: i.metadata.name, ns: i.metadata.namespace, hosts: (i.spec.rules || []).map((r) => r.host || '*') })),
+      ingresses: list('ingress', null).map((i) => ({ name: i.metadata.name, ns: i.metadata.namespace, hosts: (i.spec.rules || []).map((r) => r.host || '*'), backends: [...new Set((i.spec.rules || []).flatMap((r) => (r.http?.paths || []).map((x) => `${i.metadata.namespace}/${x.backend.service.name}`)))], paths: (i.spec.rules || []).flatMap((r) => (r.http?.paths || []).map((x) => ({ host: r.host || '*', path: x.path, svc: x.backend.service.name }))) })),
       pvcs: list('pvc', null).map((p) => ({ name: p.metadata.name, ns: p.metadata.namespace, phase: p.status.phase, volume: p.spec.volumeName || null })),
       configmaps: list('configmap', null).filter((c) => c.metadata.name !== 'kube-root-ca.crt' && !['kube-system', 'kube-public'].includes(c.metadata.namespace)).map((c) => ({ name: c.metadata.name, ns: c.metadata.namespace })),
       secrets: list('secret', null).filter((s) => s.type !== 'helm.sh/release.v1').map((s) => ({ name: s.metadata.name, ns: s.metadata.namespace, type: s.type })),
@@ -479,7 +519,7 @@ const lineClass = (l) => (/^#/.test(l) ? 'dim' : PROGRESS_LINE.test(l) ? '' : 'b
 
   reset();
   return {
-    execute, prompt, reset, state, completions, run,
+    execute, prompt, reset, state, completions, run, drain,
     get cluster() { return C; },
     files: fileApi,
     version: K8S_VERSION,
