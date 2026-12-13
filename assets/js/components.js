@@ -2,6 +2,36 @@
 import { h, escapeHtml, copyText } from './dom.js';
 
 // ---------- Command explainer ----------
+// A short callout label from a long explanation: its first clause, at most ~34 characters.
+const shortLabel = (html) => {
+  const text = String(html).replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, ' ').trim();
+  const first = text.split(/(?<=\.)\s|\s[—–-]\s|:\s|;\s|\(|,\s(?=which|so|and)/)[0].replace(/\.$/, '').trim();
+  return first.length > 34 ? `${first.slice(0, 32).replace(/\s+\S*$/, '')}…` : first;
+};
+
+/** Lays callout labels under their tokens, staggering rows so labels never overlap. */
+const layoutCallouts = (line, layer, toks, labels) => {
+  const box = line.getBoundingClientRect();
+  if (!box.width) return;
+  const rowsEnd = [];
+  const placed = labels.map((lab, i) => {
+    const t = toks[i].getBoundingClientRect();
+    const center = t.left - box.left + t.width / 2;
+    const w = lab.offsetWidth;
+    const left = Math.max(0, Math.min(box.width - w, center - w / 2));
+    let row = 0;
+    while (rowsEnd[row] != null && rowsEnd[row] > left - 8) row++;
+    rowsEnd[row] = left + w;
+    lab.style.left = `${left}px`;
+    lab.style.top = `${18 + row * 34}px`;
+    lab.style.zIndex = String(20 - row);
+    lab.querySelector('i').style.left = `${Math.max(6, Math.min(w - 6, center - left))}px`;
+    lab.querySelector("i").style.height = `${20 + row * 34}px`;
+    return row;
+  });
+  layer.style.height = `${18 + (Math.max(0, ...placed) + 1) * 34}px`;
+};
+
 const tokenKind = (tok, i, seenFlag) => {
   if (i === 0) return 'cli';
   if (tok.startsWith('-')) return 'flag';
@@ -17,9 +47,11 @@ export const commandBlock = (spec) => {
   const rows = [], toks = [];
   let seenFlag = false;
 
+  const labels = [];
   const select = (i) => {
     toks.forEach((t, j) => t.classList.toggle('on', j === i));
     rows.forEach((r, j) => r.classList.toggle('on', j === i));
+    labels.forEach((l, j) => l.classList.toggle('on', j === i));
   };
 
   spec.parts.forEach(([tok, explain, kind], i) => {
@@ -30,7 +62,13 @@ export const commandBlock = (spec) => {
       onmouseenter: () => select(i), onfocus: () => select(i), onclick: () => select(i),
     }, tok));
     rows.push(h('div', { class: 'cmd-row', onmouseenter: () => select(i) }, h('code', {}, tok), h('span', { html: explain })));
+    labels.push(h('span', { class: `callout-lab k-${k}`, onmouseenter: () => select(i), onclick: () => select(i) }, h('i'), shortLabel(explain)));
   });
+  const line = h('div', { class: 'cmd-line' }, h('span', { class: 'prompt' }, '$'), toks);
+  const layer = h('div', { class: 'cmd-callouts', 'aria-hidden': 'true' }, labels);
+  const relayout = () => layoutCallouts(line, layer, toks, labels);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(relayout).observe(line);
+  requestAnimationFrame(relayout);
 
   const bar = h('div', { class: 'cmd-bar' },
     h('span', { class: 'title' }, spec.title || 'Command — hover or click each part'),
@@ -42,7 +80,7 @@ export const commandBlock = (spec) => {
 
   return h('div', { class: 'cmd' },
     bar,
-    h('div', { class: 'cmd-line' }, h('span', { class: 'prompt' }, '$'), toks),
+    h('div', { class: 'cmd-visual' }, line, layer),
     h('div', { class: 'cmd-explain' }, rows),
     spec.note && h('div', { class: 'cmd-note', html: spec.note }),
   );

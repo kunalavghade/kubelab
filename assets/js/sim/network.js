@@ -122,6 +122,7 @@ const pickEndpoint = (C, svc, port) => {
 const deliver = (C, src, pod, port, path, host) => {
   if (!pod || pod.status.phase !== 'Running') return { error: 'refused' };
   const blocked = src.self ? null : policyBlock(C, src, pod, port);
+  hop(C, { kind: 'pod', key: podKey(pod), blocked: !!blocked });
   if (blocked) return { error: 'timeout', blocked };
   const c = pod.spec.containers.find((x) => {
     const b = behaviourOf(x);
@@ -155,7 +156,21 @@ const NGINX_ERROR = (code, text) => ({ status: code, body: `<html>\r\n<head><tit
  * Sends an HTTP request. src: { pod?, ip, node? } (a pod, or the host machine).
  * Returns { status, body, pod } or { error: 'refused' | 'timeout' | 'dns', blocked? }.
  */
-export const httpRequest = (C, src, url, { hostHeader, forwards = [] } = {}) => {
+const podKey = (p) => `${p.metadata.namespace}/${p.metadata.name}`;
+const hop = (C, entry) => C.trace?.push(entry);
+
+/** Sends an HTTP request and records its path (C.traffic) so the cluster map can replay it. */
+export const httpRequest = (C, src, url, opts = {}) => {
+  C.trace = [];
+  const res = routeRequest(C, src, url, opts);
+  const from = src.pod ? (src.pod.metadata.namespace === 'ingress-nginx' ? 'ingress' : podKey(src.pod)) : opts.forwards?.length && /localhost|127\.0\.0\.1/.test(url) ? 'forward' : 'host';
+  (C.traffic ||= []).push({ from, hops: C.trace, ok: !res.error, status: res.status ?? null, error: res.error ?? null, blocked: res.blocked ?? null });
+  if (C.traffic.length > 50) C.traffic.shift();
+  C.trace = null;
+  return res;
+};
+
+const routeRequest = (C, src, url, { hostHeader, forwards = [] } = {}) => {
   const m = /^(?:(https?):\/\/)?([^/:]+)(?::(\d+))?(\/[^\s]*)?$/.exec(url);
   if (!m) return { error: 'url' };
   const [, scheme = 'http', host, portText, path = '/'] = m;
@@ -189,6 +204,7 @@ export const httpRequest = (C, src, url, { hostHeader, forwards = [] } = {}) => 
 };
 
 const viaService = (C, src, svc, port, path, host) => {
+  hop(C, { kind: 'service', key: `${svc.metadata.namespace}/${svc.metadata.name}` });
   const ep = pickEndpoint(C, svc, port);
   if (ep.error) return ep;
   return deliver(C, src, podByIp(C, ep.ip), ep.port, path, host);
@@ -196,6 +212,7 @@ const viaService = (C, src, svc, port, path, host) => {
 
 const viaNodePort = (C, node, port, path, host) => {
   const svc = C.store.list(C.def('service')).find((s) => (s.spec.ports || []).some((p) => p.nodePort === port));
+  hop(C, { kind: 'node', key: node.metadata.name });
   if (!svc) return { error: 'refused' };
   if (svc.metadata.namespace === 'ingress-nginx') return viaIngress(C, { ip: node.status.addresses[0].address }, host, path);
   const sp = svc.spec.ports.find((p) => p.nodePort === port);
@@ -208,6 +225,7 @@ const viaIngress = (C, src, host, path) => {
   const route = ingressRoute(C, host, path);
   if (!route) return { ...NGINX_ERROR(404, 'Not Found'), via: 'ingress' };
   const { ing, p } = route;
+  hop(C, { kind: 'ingress', key: `${ing.metadata.namespace}/${ing.metadata.name}` });
   const svc = C.store.get(C.def('service'), ing.metadata.namespace, p.backend.service.name);
   if (!svc) return { ...NGINX_ERROR(503, 'Service Temporarily Unavailable'), via: 'ingress' };
   const port = p.backend.service.port.number ?? svc.spec.ports.find((x) => x.name === p.backend.service.port.name)?.port;

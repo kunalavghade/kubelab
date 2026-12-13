@@ -153,19 +153,22 @@ export const renderCommandPage = (view, id) => {
   const usedIn = commandLessons.get(r.id).filter((lid) => lid !== home?.id).map((lid) => LESSONS.find((l) => l.id === lid));
 
   // Lab: a private engine prepared with the entry's setup commands.
-  const stateView = createStateView({ compact: true });
+  const stateView = createStateView({ compact: true, onPick: (...a) => pick(...a) });
+  let pick = () => {};
   const term = createTerminal({
     title: `lab: ${r.cmd}`, height: 440, historyKey: 'kl-ref-history',
     placeholder: `try: ${r.examples[0]?.[0] || r.cmd}`,
-    onChange: (e) => stateView.render(e.state()),
+    onChange: (e) => stateView.render(e.state(), e.drain()),
   });
   const prepare = () => {
     term.engine.run(r.setup, { silent: true });
     term.writer.html(`<span class="ok">Lab ready for ${escapeHtml(r.cmd)}.</span>`);
     if (r.setup.length) term.writer.html(`<span class="dim">Already done for you:</span>${r.setup.map((s) => `<br><span class="dim">  $ ${escapeHtml(s)}</span>`).join('')}`);
     term.writer.html('<span class="dim">Type a command, or press ▶ next to an example. ↑/↓ = history, Tab = complete.</span>');
+    term.engine.drain(); // the setup is not replayed
     stateView.render(term.engine.state());
   };
+  pick = (kind, name, ns) => { term.input.value = kind === 'node' ? `kubectl describe node ${name}` : `kubectl describe ${kind} ${name}${ns && ns !== term.engine.state().namespace ? ` -n ${ns}` : ''}`; term.focus(); };
   term.onReset = prepare;
   prepare();
   const sendToLab = (cmd) => {

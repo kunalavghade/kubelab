@@ -1,6 +1,7 @@
 // A live picture of the simulated cluster next to every terminal: nodes with their pods,
 // workloads, Services, config and storage. Things that appear since the last render pop in.
 import { h } from './dom.js';
+import { createClusterMap } from './viz/clustermap.js';
 
 const STATUS_CLASS = (p) => {
   if (p.status === 'Terminating') return 'terminating';
@@ -12,16 +13,22 @@ const STATUS_CLASS = (p) => {
 };
 const short = (name, n = 22) => (name.length > n ? `${name.slice(0, n - 1)}…` : name);
 
-/** Returns { el, render(state) }. compact=true (command labs) keeps system pods folded away. */
-export const createStateView = ({ compact = false } = {}) => {
+/**
+ * Returns { el, render(state, changes), map }. The live cluster map sits on top; the panels below
+ * list workloads, networking and config. compact=true is the smaller version used by command labs.
+ */
+export const createStateView = ({ compact = false, mapHeight = compact ? 330 : 440, onPick = null } = {}) => {
   const seen = new Set();
   let showSystem = false;
   let last = null;
-  const el = h('div', { class: 'pg-vis sv' });
+  const map = createClusterMap({ height: mapHeight, compact, onPick });
+  const panelsEl = h('div', { class: 'pg-vis sv' });
+  const el = h('div', { class: 'sv-wrap' }, map.el, panelsEl);
   const panel = (label, count, body, cls = '') => h('div', { class: `pg-panel ${cls}` }, h('h4', {}, label, h('small', {}, count)), body);
   const empty = (text) => h('div', { class: 'pg-empty' }, text);
 
-  const render = (S) => {
+  const render = (S, changes) => {
+    if (S !== last) map.update(S, changes || { events: [], traffic: [] });
     last = S;
     const known = new Set(seen);
     const mark = (key) => { const cls = known.size && !known.has(key) ? 'pop' : ''; seen.add(key); return cls; };
@@ -42,7 +49,7 @@ export const createStateView = ({ compact = false } = {}) => {
     const toggle = h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { showSystem = !showSystem; render(last); } }, showSystem ? 'Hide system pods' : `Show ${systemCount} system pods`);
 
     const panels = [
-      panel(`☸ ${S.context}`, `namespace: ${S.namespace}${S.inShell ? ` · inside ${S.shellPod}` : ''}`, h('div', {}, h('div', { class: 'sv-nodes' }, ...nodes), h('div', { class: 'sv-row' }, toggle)), 'sv-cluster'),
+      h('details', { class: 'pg-panel sv-cluster' }, h('summary', {}, h('b', {}, `☸ ${S.context}`), h('small', {}, ` namespace: ${S.namespace}${S.inShell ? ` · inside ${S.shellPod}` : ''} · node list`)), h('div', { class: 'sv-nodes' }, ...nodes), h('div', { class: 'sv-row' }, toggle)),
     ];
     if (S.pending.length) panels.push(panel('⏳ Not scheduled yet', `${S.pending.length}`, h('div', { class: 'sv-pods' }, ...S.pending.map(podChip)), 'warn'));
 
@@ -78,8 +85,8 @@ export const createStateView = ({ compact = false } = {}) => {
     if (S.crds.length) extras.push(h('div', {}, h('b', {}, 'CRDs '), ...S.crds.map((c) => h('span', { class: 'chip light' }, c))));
     if (S.warnings.length) extras.push(h('div', {}, h('b', {}, '⚠ Recent warnings '), ...S.warnings.map((w) => h('span', { class: 'chip bad' }, short(w, 40)))));
     if (extras.length) panels.push(h('div', { class: 'pg-panel extras' }, ...extras));
-    el.replaceChildren(...panels);
+    panelsEl.replaceChildren(...panels);
   };
   if (compact) showSystem = false;
-  return { el, render };
+  return { el, render, map };
 };

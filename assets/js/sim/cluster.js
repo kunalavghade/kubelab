@@ -400,11 +400,13 @@ export const createCluster = () => {
 
   // ---------- the loop ----------
   /** Runs every controller (and the scheduler) until the store stops changing. */
+  const as = (actor, fn) => { const prev = C.actor; C.actor = actor; try { fn(); } finally { C.actor = prev; } };
+  C.actor = 'user';
   C.settle = () => {
     for (let pass = 0; pass < MAX_PASSES; pass++) {
       const before = store.resourceVersion();
-      CONTROLLERS.forEach((ctrl) => ctrl(C));
-      schedule(C);
+      as('controller', () => CONTROLLERS.forEach((ctrl) => ctrl(C)));
+      as('scheduler', () => schedule(C));
       if (store.resourceVersion() === before) return;
     }
   };
@@ -413,8 +415,8 @@ export const createCluster = () => {
   C.tick = (n = 1) => {
     for (let i = 0; i < n; i++) {
       clock.advance(TICK_SECONDS);
-      kubeletTick(C);
-      TICK_CONTROLLERS.forEach((ctrl) => ctrl(C));
+      as('kubelet', () => kubeletTick(C));
+      as('controller', () => TICK_CONTROLLERS.forEach((ctrl) => ctrl(C)));
       C.settle();
     }
   };
